@@ -1,0 +1,7 @@
+---
+- name: Configure Apache on HA Debian nodes
+  hosts: apache_nodes
+  become: true
+  serial: 1
+  roles:
+    - apache

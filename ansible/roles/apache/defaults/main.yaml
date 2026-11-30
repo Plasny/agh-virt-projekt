@@ -1,0 +1,5 @@
+---
+nfs_mount_point: /mnt/nfs
+nfs_subdir: apache-www
+apache_docroot: "{{ nfs_mount_point }}/{{ nfs_subdir }}"
+vrrp_router_id: 51

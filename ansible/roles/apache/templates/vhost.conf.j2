@@ -1,0 +1,6 @@
+<VirtualHost {{ vip_address }}:80 127.0.0.1:80>
+    DocumentRoot {{ apache_docroot }}
+    <Directory {{ apache_docroot }}>
+        Require all granted
+    </Directory>
+</VirtualHost>

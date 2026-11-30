@@ -1,0 +1,6 @@
+---
+- name: Mount NFS share
+  ansible.builtin.import_tasks: nfs.yaml
+
+- name: Configure Apache and Keepalived
+  ansible.builtin.import_tasks: apache.yaml

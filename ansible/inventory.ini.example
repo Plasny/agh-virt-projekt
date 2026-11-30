@@ -1,0 +1,13 @@
+[apache_nodes]
+debian-ha-01 ansible_host=192.168.10.11 vrrp_state=MASTER vrrp_priority=101 peer_ip=192.168.10.12
+debian-ha-02 ansible_host=192.168.10.12 vrrp_state=BACKUP vrrp_priority=100 peer_ip=192.168.10.11
+
+[apache_nodes:vars]
+ansible_user=debian
+vip_address=192.168.10.10
+vip_cidr=24
+vrrp_router_id=51
+vrrp_password=changeme
+nfs_server=192.168.10.50
+nfs_export=/export/shared
+nfs_subdir=apache-www

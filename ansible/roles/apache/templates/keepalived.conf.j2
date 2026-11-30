@@ -1,0 +1,36 @@
+global_defs {
+    router_id {{ inventory_hostname }}
+    enable_script_security
+    script_user nobody
+}
+
+vrrp_script chk_apache {
+    script "/usr/bin/curl -fsS --max-time 1 -o /dev/null http://127.0.0.1/"
+    interval 3
+    timeout 2
+    weight -20
+    fall 2
+    rise 2
+}
+
+vrrp_instance VI_1 {
+    state {{ vrrp_state }}
+    interface {{ ansible_default_ipv4.interface | default('ens192') }}
+    virtual_router_id {{ vrrp_router_id }}
+    priority {{ vrrp_priority }}
+    advert_int 1
+    unicast_src_ip {{ ansible_default_ipv4.address | default(ansible_host) }}
+    unicast_peer {
+        {{ peer_ip }}
+    }
+    authentication {
+        auth_type PASS
+        auth_pass {{ vrrp_password }}
+    }
+    virtual_ipaddress {
+        {{ vip_address }}/{{ vip_cidr }}
+    }
+    track_script {
+        chk_apache
+    }
+}

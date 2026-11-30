@@ -1,0 +1,41 @@
+---
+- name: Install NFS client
+  ansible.builtin.apt:
+    name: nfs-common
+    state: present
+    update_cache: true
+
+- name: Ensure NFS mount directory exists
+  ansible.builtin.file:
+    path: "{{ nfs_mount_point }}"
+    state: directory
+    mode: "0755"
+
+- name: Configure NFS mount in fstab
+  ansible.posix.mount:
+    src: "{{ nfs_server }}:{{ nfs_export }}"
+    path: "{{ nfs_mount_point }}"
+    fstype: nfs
+    opts: nfsvers=3,_netdev,nofail
+    state: present
+  register: nfs_fstab
+
+- name: Reload systemd and unmount stale NFS share if fstab changed
+  when: nfs_fstab.changed
+  block:
+    - name: Reload systemd daemon
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+
+    - name: Unmount existing NFS share before applying updated options
+      ansible.posix.mount:
+        path: "{{ nfs_mount_point }}"
+        state: unmounted
+
+- name: Ensure NFS share is mounted
+  ansible.posix.mount:
+    src: "{{ nfs_server }}:{{ nfs_export }}"
+    path: "{{ nfs_mount_point }}"
+    fstype: nfs
+    opts: nfsvers=3,_netdev,nofail
+    state: mounted

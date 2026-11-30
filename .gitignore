@@ -1,0 +1,21 @@
+# Devenv
+.devenv*
+devenv.local.nix
+devenv.local.yaml
+
+# direnv
+.direnv
+
+# OpenTofu / Terraform
+**/.terraform/*
+**/.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+
+# ISOs, preseed & Ansible secrets/inventory
+*.iso
+**/.preseed.cfg
+ansible/id_ed25519
+ansible/inventory.ini

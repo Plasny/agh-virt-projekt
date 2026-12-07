@@ -31,7 +31,7 @@
       tags: [baseline]
       block:
         - name: Check NFS mount filesystem type on both nodes
-          ansible.builtin.command: "findmnt -n -o FSTYPE {{ nfs_mount_point }}"
+          ansible.builtin.command: "findmnt -n -o FSTYPE {{ apache_docroot }}"
           register: nfs_fstype
           changed_when: false
           failed_when: nfs_fstype.rc != 0 or (nfs_fstype.stdout | trim) is not match('^nfs')
@@ -292,7 +292,7 @@
           delegate_to: "{{ master_host }}"
 
         - name: Verify NFS mount survived reboot on MASTER
-          ansible.builtin.command: "findmnt -n -o FSTYPE {{ nfs_mount_point }}"
+          ansible.builtin.command: "findmnt -n -o FSTYPE {{ apache_docroot }}"
           delegate_to: "{{ master_host }}"
           register: post_reboot_nfs
           changed_when: false

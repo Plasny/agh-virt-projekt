@@ -99,3 +99,15 @@ variable "enable_anti_affinity" {
   type    = bool
   default = true
 }
+
+variable "linked_clone" {
+  type        = bool
+  default     = true
+  description = "Clone nodes as linked clones from the template snapshot"
+}
+
+variable "vm_wait_timeout_minutes" {
+  type        = number
+  default     = 45
+  description = "Timeout in minutes to wait for VM creation/cloning and guest IP"
+}

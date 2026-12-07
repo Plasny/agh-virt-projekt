@@ -3,20 +3,35 @@
   ansible.builtin.apt:
     name: nfs-common
     state: present
-    update_cache: true
 
-- name: Ensure NFS mount directory exists
-  ansible.builtin.file:
-    path: "{{ nfs_mount_point }}"
-    state: directory
-    mode: "0755"
-
-- name: Configure NFS mount in fstab
+- name: Remove legacy parent NFS mount if present
   ansible.posix.mount:
-    src: "{{ nfs_server }}:{{ nfs_export }}"
     path: "{{ nfs_mount_point }}"
+    state: absent
+  register: legacy_nfs_mount
+
+- name: Reload systemd daemon after removing legacy NFS mount
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: legacy_nfs_mount.changed
+
+- name: Ensure local NFS parent and docroot directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ nfs_mount_point }}"
+    - "{{ apache_docroot }}"
+
+- name: Configure NFS subdirectory mount in fstab
+  ansible.posix.mount:
+    src: "{{ nfs_server }}:{{ nfs_export }}/{{ nfs_subdir }}"
+    path: "{{ apache_docroot }}"
     fstype: nfs
-    opts: nfsvers=3,_netdev,nofail
+    opts: nfsvers=3,nosuid,nodev,noexec,_netdev,nofail
     state: present
   register: nfs_fstab
 
@@ -29,21 +44,70 @@
 
     - name: Unmount existing NFS share before applying updated options
       ansible.posix.mount:
-        path: "{{ nfs_mount_point }}"
+        path: "{{ apache_docroot }}"
         state: unmounted
 
-- name: Ensure NFS share is mounted
-  ansible.posix.mount:
-    src: "{{ nfs_server }}:{{ nfs_export }}"
-    path: "{{ nfs_mount_point }}"
-    fstype: nfs
-    opts: nfsvers=3,_netdev,nofail
-    state: mounted
+- name: Ensure NFS subdirectory is mounted
+  block:
+    - name: Mount NFS subdirectory
+      ansible.posix.mount:
+        src: "{{ nfs_server }}:{{ nfs_export }}/{{ nfs_subdir }}"
+        path: "{{ apache_docroot }}"
+        fstype: nfs
+        opts: nfsvers=3,nosuid,nodev,noexec,_netdev,nofail
+        state: mounted
+  rescue:
+    - name: Ensure remote NFS subdirectory exists on first setup
+      when: inventory_hostname == ansible_play_hosts_all[0]
+      block:
+        - name: Create temporary NFS initialization directory
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: nfs-init-
+          register: nfs_init_dir
 
-- name: Ensure Apache docroot directory exists on NFS share
+        - name: Temporarily mount parent NFS export
+          ansible.posix.mount:
+            src: "{{ nfs_server }}:{{ nfs_export }}"
+            path: "{{ nfs_init_dir.path }}"
+            fstype: nfs
+            opts: nfsvers=3,nosuid,nodev,noexec
+            state: ephemeral
+
+        - name: Create remote NFS subdirectory with 0755 permissions
+          ansible.builtin.file:
+            path: "{{ nfs_init_dir.path }}/{{ nfs_subdir }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+      always:
+        - name: Unmount temporary parent NFS export
+          ansible.posix.mount:
+            path: "{{ nfs_init_dir.path }}"
+            state: unmounted
+          when: nfs_init_dir.path is defined
+
+        - name: Remove temporary NFS initialization directory
+          ansible.builtin.file:
+            path: "{{ nfs_init_dir.path }}"
+            state: absent
+          when: nfs_init_dir.path is defined
+
+    - name: Mount NFS subdirectory after initialization
+      ansible.posix.mount:
+        src: "{{ nfs_server }}:{{ nfs_export }}/{{ nfs_subdir }}"
+        path: "{{ apache_docroot }}"
+        fstype: nfs
+        opts: nfsvers=3,nosuid,nodev,noexec,_netdev,nofail
+        state: mounted
+
+- name: Ensure Apache docroot directory permissions on NFS share
   ansible.builtin.file:
     path: "{{ apache_docroot }}"
     state: directory
+    owner: root
+    group: root
     mode: "0755"
   when: inventory_hostname == ansible_play_hosts_all[0]
 
@@ -51,5 +115,7 @@
   ansible.builtin.copy:
     src: "{{ playbook_dir }}/../static/index.html"
     dest: "{{ apache_docroot }}/index.html"
+    owner: root
+    group: root
     mode: "0644"
   when: inventory_hostname == ansible_play_hosts_all[0]

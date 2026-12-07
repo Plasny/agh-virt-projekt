@@ -66,10 +66,8 @@ locals {
   vrrp_password    = coalesce(var.vrrp_password, try(random_password.vrrp[0].result, null))
 }
 
-resource "vsphere_virtual_machine" "node" {
-  count = 2
-
-  name                       = format("%s-%02d", var.name_prefix, count.index + 1)
+resource "vsphere_virtual_machine" "template" {
+  name                       = "${var.name_prefix}-template"
   resource_pool_id           = local.resource_pool_id
   datastore_id               = data.vsphere_datastore.vm.id
   num_cpus                   = var.cpus
@@ -77,8 +75,8 @@ resource "vsphere_virtual_machine" "node" {
   guest_id                   = "debian11_64Guest"
   scsi_type                  = "pvscsi"
   firmware                   = "bios"
-  wait_for_guest_net_timeout = 15
-  wait_for_guest_ip_timeout  = 15
+  wait_for_guest_net_timeout = var.vm_wait_timeout_minutes
+  wait_for_guest_ip_timeout  = var.vm_wait_timeout_minutes
 
   network_interface {
     network_id   = data.vsphere_network.this.id
@@ -96,6 +94,55 @@ resource "vsphere_virtual_machine" "node" {
     datastore_id = data.vsphere_datastore.iso.id
     path         = "iso/${var.iso_name}"
   }
+}
+
+resource "vsphere_virtual_machine_snapshot" "template" {
+  virtual_machine_uuid = vsphere_virtual_machine.template.id
+  snapshot_name        = "base"
+  description          = "Base preseeded Debian snapshot for cloning"
+  memory               = false
+  quiesce              = true
+  remove_children      = false
+  consolidate          = true
+}
+
+resource "vsphere_virtual_machine" "node" {
+  count = 2
+
+  name                       = format("%s-%02d", var.name_prefix, count.index + 1)
+  resource_pool_id           = local.resource_pool_id
+  datastore_id               = data.vsphere_datastore.vm.id
+  num_cpus                   = var.cpus
+  memory                     = var.memory_mb
+  guest_id                   = vsphere_virtual_machine.template.guest_id
+  scsi_type                  = vsphere_virtual_machine.template.scsi_type
+  firmware                   = vsphere_virtual_machine.template.firmware
+  wait_for_guest_net_timeout = var.vm_wait_timeout_minutes
+  wait_for_guest_ip_timeout  = var.vm_wait_timeout_minutes
+
+  network_interface {
+    network_id   = data.vsphere_network.this.id
+    adapter_type = vsphere_virtual_machine.template.network_interface[0].adapter_type
+  }
+
+  disk {
+    label            = "disk0"
+    size             = var.disk_size_gb
+    thin_provisioned = true
+    datastore_id     = data.vsphere_datastore.vm.id
+  }
+
+  cdrom {
+    client_device = true
+  }
+
+  clone {
+    template_uuid = vsphere_virtual_machine.template.id
+    linked_clone  = var.linked_clone
+    timeout       = var.vm_wait_timeout_minutes
+  }
+
+  depends_on = [vsphere_virtual_machine_snapshot.template]
 }
 
 resource "vsphere_compute_cluster_vm_anti_affinity_rule" "this" {

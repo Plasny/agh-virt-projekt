@@ -18,4 +18,5 @@ devenv.local.yaml
 *.iso
 **/.preseed.cfg
 ansible/id_ed25519
+ansible/id_ed25519.pub
 ansible/inventory.ini

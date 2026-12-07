@@ -31,13 +31,22 @@ variable "host" {
   default = null
 }
 
-variable "datastore" { type = string }
+variable "iso_datastore" {
+  type        = string
+  description = "Datastore containing the preseeded ISO (iso/)"
+}
+
+variable "vm_datastore" {
+  type        = string
+  default     = null
+  description = "Datastore for VM runtime files and disks (defaults to var.iso_datastore)"
+}
 
 variable "network" { type = string }
 
-variable "iso_path" {
-  type    = string
-  default = "../debian-mini.iso"
+variable "iso_name" {
+  type        = string
+  description = "Preseeded ISO filename inside the iso/ folder on iso_datastore"
 }
 
 variable "name_prefix" {

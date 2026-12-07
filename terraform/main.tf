@@ -6,10 +6,6 @@ terraform {
       source  = "hashicorp/vsphere"
       version = ">= 2.4.0, < 3.0.0"
     }
-    tls = {
-      source  = "hashicorp/tls"
-      version = ">= 4.0.0, < 5.0.0"
-    }
     local = {
       source  = "hashicorp/local"
       version = ">= 2.4.0, < 3.0.0"
@@ -44,8 +40,13 @@ data "vsphere_host" "this" {
   datacenter_id = data.vsphere_datacenter.this.id
 }
 
-data "vsphere_datastore" "this" {
-  name          = var.datastore
+data "vsphere_datastore" "iso" {
+  name          = var.iso_datastore
+  datacenter_id = data.vsphere_datacenter.this.id
+}
+
+data "vsphere_datastore" "vm" {
+  name          = coalesce(var.vm_datastore, var.iso_datastore)
   datacenter_id = data.vsphere_datacenter.this.id
 }
 
@@ -54,119 +55,15 @@ data "vsphere_network" "this" {
   datacenter_id = data.vsphere_datacenter.this.id
 }
 
-resource "tls_private_key" "ansible" {
-  algorithm = "ED25519"
-}
-
 resource "random_password" "vrrp" {
   count   = var.vrrp_password == null ? 1 : 0
   length  = 8
   special = false
 }
 
-resource "local_sensitive_file" "ansible_key" {
-  filename        = "${path.module}/../ansible/id_ed25519"
-  content         = tls_private_key.ansible.private_key_openssh
-  file_permission = "0600"
-}
-
-resource "local_file" "preseed" {
-  filename = "${path.module}/.preseed.cfg"
-  content  = <<-EOT
-    d-i debian-installer/locale string en_US.UTF-8
-    d-i keyboard-configuration/xkb-keymap select us
-    d-i netcfg/choose_interface select auto
-    d-i netcfg/get_hostname string debian
-    d-i netcfg/get_domain string localdomain
-    d-i mirror/country string manual
-    d-i mirror/http/hostname string deb.debian.org
-    d-i mirror/http/directory string /debian
-    d-i mirror/http/proxy string
-    d-i clock-setup/utc boolean true
-    d-i time/zone string UTC
-    d-i partman-auto/method string regular
-    d-i partman-auto/choose_recipe select atomic
-    d-i partman-partitioning/confirm_write_new_label boolean true
-    d-i partman/choose_partition select finish
-    d-i partman/confirm boolean true
-    d-i partman/confirm_nooverwrite boolean true
-    d-i passwd/root-login boolean false
-    d-i passwd/user-fullname string Debian
-    d-i passwd/username string debian
-    d-i passwd/user-password-crypted password !
-    tasksel tasksel/first multiselect standard, ssh-server
-    d-i pkgsel/include string openssh-server open-vm-tools sudo python3
-    d-i grub-installer/only_debian boolean true
-    d-i grub-installer/bootdev string default
-    d-i finish-install/reboot_in_progress note
-    d-i preseed/late_command string \
-      in-target sh -c 'mkdir -p /home/debian/.ssh && chmod 700 /home/debian/.ssh && echo "${trimspace(tls_private_key.ansible.public_key_openssh)}" > /home/debian/.ssh/authorized_keys && chmod 600 /home/debian/.ssh/authorized_keys && chown -R debian:debian /home/debian/.ssh && echo "debian ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/debian && chmod 440 /etc/sudoers.d/debian'
-  EOT
-}
-
 locals {
   resource_pool_id = var.cluster != null ? data.vsphere_compute_cluster.this[0].resource_pool_id : data.vsphere_host.this[0].resource_pool_id
-  preseed_iso_path = "${path.module}/debian-preseed.iso"
   vrrp_password    = coalesce(var.vrrp_password, try(random_password.vrrp[0].result, null))
-}
-
-resource "terraform_data" "preseed_iso" {
-  triggers_replace = [var.iso_path, local_file.preseed.content_sha256]
-
-  provisioner "local-exec" {
-    command = <<-EOT
-      set -euo pipefail
-      TMP=$(mktemp -d)
-      trap 'rm -rf "$TMP"' EXIT
-
-      ISO_FILES=$(xorriso -indev "${var.iso_path}" -find / -type f 2>/dev/null)
-      INITRD_ISO=$(printf '%s\n' "$ISO_FILES" | grep -E "^'?/(install\.amd/)?initrd\.gz'?$" | tr -d "'" | head -n1)
-      ISOLINUX_ISO=$(printf '%s\n' "$ISO_FILES" | grep -E "^'?/(isolinux/)?isolinux\.cfg'?$" | tr -d "'" | head -n1)
-      TXT_ISO=$(printf '%s\n' "$ISO_FILES" | grep -E "^'?/(isolinux/)?txt\.cfg'?$" | tr -d "'" | head -n1)
-      GRUB_ISO=$(printf '%s\n' "$ISO_FILES" | grep -E "^'?/boot/grub/grub\.cfg'?$" | tr -d "'" | head -n1)
-
-      xorriso -osirrox on -indev "${var.iso_path}" \
-        -extract "$INITRD_ISO" "$TMP/initrd.gz" \
-        -extract "$ISOLINUX_ISO" "$TMP/isolinux.cfg" \
-        -extract "$TXT_ISO" "$TMP/txt.cfg" \
-        -extract "$GRUB_ISO" "$TMP/grub.cfg"
-      chmod u+w "$TMP"/*
-
-      cp "${local_file.preseed.filename}" "$TMP/preseed.cfg"
-      (cd "$TMP" && echo preseed.cfg | cpio -H newc -o --quiet | gzip -c >> "$TMP/initrd.gz")
-
-      sed -i.bak 's/^timeout .*/timeout 10/' "$TMP/isolinux.cfg"
-      sed -i.bak 's|---|auto=true priority=critical ---|' "$TMP/txt.cfg"
-      sed -i.bak 's|set timeout=.*|set timeout=1|; s|vmlinuz.*|& auto=true priority=critical|' "$TMP/grub.cfg"
-
-      xorriso -indev "${var.iso_path}" -outdev "${local.preseed_iso_path}" -boot_image any replay \
-        -map "$TMP/initrd.gz" "$INITRD_ISO" \
-        -map "$TMP/isolinux.cfg" "$ISOLINUX_ISO" \
-        -map "$TMP/txt.cfg" "$TXT_ISO" \
-        -map "$TMP/grub.cfg" "$GRUB_ISO"
-    EOT
-  }
-}
-
-resource "vsphere_file" "debian_iso" {
-  datacenter         = var.datacenter
-  datastore          = var.datastore
-  source_file        = local.preseed_iso_path
-  destination_file   = "iso/${var.name_prefix}-debian-preseed.iso"
-  create_directories = true
-  depends_on         = [terraform_data.preseed_iso]
-
-  lifecycle {
-    prevent_destroy = true
-  }
-}
-
-resource "vsphere_file" "static_index" {
-  datacenter         = var.datacenter
-  datastore          = var.datastore
-  source_file        = "${path.module}/../static/index.html"
-  destination_file   = "${var.nfs_subdir}/index.html"
-  create_directories = true
 }
 
 resource "vsphere_virtual_machine" "node" {
@@ -174,7 +71,7 @@ resource "vsphere_virtual_machine" "node" {
 
   name                       = format("%s-%02d", var.name_prefix, count.index + 1)
   resource_pool_id           = local.resource_pool_id
-  datastore_id               = data.vsphere_datastore.this.id
+  datastore_id               = data.vsphere_datastore.vm.id
   num_cpus                   = var.cpus
   memory                     = var.memory_mb
   guest_id                   = "debian11_64Guest"
@@ -192,11 +89,12 @@ resource "vsphere_virtual_machine" "node" {
     label            = "disk0"
     size             = var.disk_size_gb
     thin_provisioned = true
+    datastore_id     = data.vsphere_datastore.vm.id
   }
 
   cdrom {
-    datastore_id = data.vsphere_datastore.this.id
-    path         = vsphere_file.debian_iso.destination_file
+    datastore_id = data.vsphere_datastore.iso.id
+    path         = "iso/${var.iso_name}"
   }
 }
 
@@ -227,6 +125,4 @@ resource "local_file" "ansible_inventory" {
     nfs_export=${var.nfs_export}
     nfs_subdir=${var.nfs_subdir}
   EOT
-
-  depends_on = [local_sensitive_file.ansible_key]
 }

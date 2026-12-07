@@ -39,3 +39,17 @@
     fstype: nfs
     opts: nfsvers=3,_netdev,nofail
     state: mounted
+
+- name: Ensure Apache docroot directory exists on NFS share
+  ansible.builtin.file:
+    path: "{{ apache_docroot }}"
+    state: directory
+    mode: "0755"
+  when: inventory_hostname == ansible_play_hosts_all[0]
+
+- name: Upload static index.html to NFS docroot
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../static/index.html"
+    dest: "{{ apache_docroot }}/index.html"
+    mode: "0644"
+  when: inventory_hostname == ansible_play_hosts_all[0]

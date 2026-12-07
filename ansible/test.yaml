@@ -1,0 +1,314 @@
+---
+- name: Test Apache HA cluster across all failover approaches
+  hosts: apache_nodes
+  gather_facts: false
+  become: true
+
+  vars:
+    nfs_mount_point: /mnt/nfs
+    apache_docroot: "{{ nfs_mount_point }}/{{ nfs_subdir }}"
+    test_vip_from_controller: true
+
+  tasks:
+    - name: Resolve MASTER and BACKUP nodes from inventory
+      ansible.builtin.set_fact:
+        master_host: "{{ groups['apache_nodes'] | map('extract', hostvars) | selectattr('vrrp_state', 'equalto', 'MASTER') | map(attribute='inventory_hostname') | first }}"
+        backup_host: "{{ groups['apache_nodes'] | map('extract', hostvars) | selectattr('vrrp_state', 'equalto', 'BACKUP') | map(attribute='inventory_hostname') | first }}"
+      run_once: true
+
+    - name: Ensure exactly 2 distinct nodes exist in apache_nodes
+      ansible.builtin.assert:
+        that:
+          - groups['apache_nodes'] | length == 2
+          - master_host != backup_host
+        fail_msg: "Expected 2 nodes in apache_nodes with distinct MASTER and BACKUP vrrp_state"
+      run_once: true
+
+    # ------------------------------------------------------------------
+    # 1. Baseline health & split-brain check
+    # ------------------------------------------------------------------
+    - name: Verify baseline cluster health
+      tags: [baseline]
+      block:
+        - name: Check NFS mount filesystem type on both nodes
+          ansible.builtin.command: "findmnt -n -o FSTYPE {{ nfs_mount_point }}"
+          register: nfs_fstype
+          changed_when: false
+          failed_when: nfs_fstype.rc != 0 or (nfs_fstype.stdout | trim) is not match('^nfs')
+
+        - name: Check index.html exists in Apache docroot on both nodes
+          ansible.builtin.stat:
+            path: "{{ apache_docroot }}/index.html"
+          register: index_stat
+          failed_when: not index_stat.stat.exists
+
+        - name: Check ip_nonlocal_bind sysctl is enabled on both nodes
+          ansible.builtin.command: sysctl -n net.ipv4.ip_nonlocal_bind
+          register: nonlocal_bind
+          changed_when: false
+          failed_when: nonlocal_bind.stdout | trim != '1'
+
+        - name: Gather service facts on both nodes
+          ansible.builtin.service_facts:
+
+        - name: Assert apache2 and keepalived are running and enabled on both nodes
+          ansible.builtin.assert:
+            that:
+              - ansible_facts.services['apache2.service'].state == 'running'
+              - ansible_facts.services['apache2.service'].status == 'enabled'
+              - ansible_facts.services['keepalived.service'].state == 'running'
+              - ansible_facts.services['keepalived.service'].status == 'enabled'
+            fail_msg: "apache2 or keepalived is not running/enabled on {{ inventory_hostname }}"
+
+        - name: Verify local Apache health endpoint on both nodes
+          ansible.builtin.uri:
+            url: "http://127.0.0.1/"
+            return_content: true
+            status_code: 200
+          register: local_http
+          failed_when: "'Apache HA Cluster' not in local_http.content"
+
+        - name: Assert initial VIP is held solely by MASTER
+          ansible.builtin.include_tasks: tasks/assert_vip.yaml
+          vars:
+            stage: "baseline"
+            expected_owner: "{{ master_host }}"
+            peer_node: "{{ backup_host }}"
+          when: inventory_hostname == master_host
+
+    # ------------------------------------------------------------------
+    # 2. Shared NFS consistency check
+    # ------------------------------------------------------------------
+    - name: Verify shared NFS content propagation
+      tags: [nfs]
+      when: inventory_hostname == master_host
+      block:
+        - name: Define unique NFS marker filename and token
+          ansible.builtin.set_fact:
+            nfs_test_file: ".ha-test-{{ lookup('pipe', 'date +%s') }}.txt"
+            nfs_test_token: "ha-nfs-ok-{{ lookup('pipe', 'date +%s') }}"
+
+        - name: Write marker file on MASTER NFS docroot
+          ansible.builtin.copy:
+            dest: "{{ apache_docroot }}/{{ nfs_test_file }}"
+            content: "{{ nfs_test_token }}\n"
+            mode: "0644"
+          delegate_to: "{{ master_host }}"
+
+        - name: Verify BACKUP serves the same NFS marker file locally
+          ansible.builtin.uri:
+            url: "http://127.0.0.1/{{ nfs_test_file }}"
+            return_content: true
+            status_code: 200
+          delegate_to: "{{ backup_host }}"
+          register: backup_nfs_http
+          failed_when: "nfs_test_token not in backup_nfs_http.content"
+
+        - name: Verify marker file is served through VIP
+          ansible.builtin.include_tasks: tasks/assert_vip.yaml
+          vars:
+            stage: "nfs shared read"
+            expected_owner: "{{ master_host }}"
+            peer_node: "{{ backup_host }}"
+            test_path: "{{ nfs_test_file }}"
+            expected_body: "{{ nfs_test_token }}"
+      always:
+        - name: Remove temporary NFS marker file
+          ansible.builtin.file:
+            path: "{{ apache_docroot }}/{{ nfs_test_file }}"
+            state: absent
+          delegate_to: "{{ master_host }}"
+          when: nfs_test_file is defined
+
+    # ------------------------------------------------------------------
+    # 3. Failover via apache2 service stop on MASTER (chk_apache weight)
+    # ------------------------------------------------------------------
+    - name: Test failover when apache2 stops on MASTER
+      tags: [apache_stop]
+      when: inventory_hostname == master_host
+      block:
+        - name: Stop apache2 on MASTER
+          ansible.builtin.service:
+            name: apache2
+            state: stopped
+          delegate_to: "{{ master_host }}"
+
+        - name: Assert VIP fails over to BACKUP and serves HTTP 200
+          ansible.builtin.include_tasks: tasks/assert_vip.yaml
+          vars:
+            stage: "apache2 stopped on MASTER"
+            expected_owner: "{{ backup_host }}"
+            peer_node: "{{ master_host }}"
+      always:
+        - name: Restart apache2 on MASTER
+          ansible.builtin.service:
+            name: apache2
+            state: started
+          delegate_to: "{{ master_host }}"
+
+        - name: Assert MASTER reclaims VIP after apache2 recovery
+          ansible.builtin.include_tasks: tasks/assert_vip.yaml
+          vars:
+            stage: "apache2 recovered on MASTER"
+            expected_owner: "{{ master_host }}"
+            peer_node: "{{ backup_host }}"
+
+    # ------------------------------------------------------------------
+    # 4. Failover via Apache HTTP 403 while process remains running
+    # ------------------------------------------------------------------
+    - name: Test failover when Apache returns HTTP 403 on MASTER
+      tags: [apache_unhealthy]
+      when: inventory_hostname == master_host
+      block:
+        - name: Install temporary Apache deny rule on MASTER
+          ansible.builtin.copy:
+            dest: /etc/apache2/conf-available/ha-test-deny.conf
+            content: |
+              <Location "/">
+                  Require all denied
+              </Location>
+            mode: "0644"
+          delegate_to: "{{ master_host }}"
+
+        - name: Enable temporary deny rule and reload apache2 on MASTER
+          ansible.builtin.shell: a2enconf ha-test-deny && apache2ctl configtest && systemctl reload apache2
+          delegate_to: "{{ master_host }}"
+          changed_when: true
+
+        - name: Assert VIP fails over to BACKUP while apache2 process is still running
+          ansible.builtin.include_tasks: tasks/assert_vip.yaml
+          vars:
+            stage: "apache2 returning HTTP 403 on MASTER"
+            expected_owner: "{{ backup_host }}"
+            peer_node: "{{ master_host }}"
+      always:
+        - name: Disable and remove temporary deny rule on MASTER
+          ansible.builtin.shell: |
+            a2disconf ha-test-deny >/dev/null 2>&1 || true
+            rm -f /etc/apache2/conf-available/ha-test-deny.conf
+            systemctl reload apache2
+          delegate_to: "{{ master_host }}"
+          changed_when: true
+
+        - name: Assert MASTER reclaims VIP after HTTP 200 recovery
+          ansible.builtin.include_tasks: tasks/assert_vip.yaml
+          vars:
+            stage: "apache2 HTTP 200 recovered on MASTER"
+            expected_owner: "{{ master_host }}"
+            peer_node: "{{ backup_host }}"
+
+    # ------------------------------------------------------------------
+    # 5. Failover via graceful keepalived stop on MASTER (priority-0 VRRP)
+    # ------------------------------------------------------------------
+    - name: Test failover when keepalived stops gracefully on MASTER
+      tags: [keepalived_stop]
+      when: inventory_hostname == master_host
+      block:
+        - name: Stop keepalived on MASTER
+          ansible.builtin.service:
+            name: keepalived
+            state: stopped
+          delegate_to: "{{ master_host }}"
+
+        - name: Assert VIP fails over to BACKUP
+          ansible.builtin.include_tasks: tasks/assert_vip.yaml
+          vars:
+            stage: "keepalived stopped on MASTER"
+            expected_owner: "{{ backup_host }}"
+            peer_node: "{{ master_host }}"
+      always:
+        - name: Start keepalived on MASTER
+          ansible.builtin.service:
+            name: keepalived
+            state: started
+          delegate_to: "{{ master_host }}"
+
+        - name: Assert MASTER reclaims VIP after keepalived start
+          ansible.builtin.include_tasks: tasks/assert_vip.yaml
+          vars:
+            stage: "keepalived restarted on MASTER"
+            expected_owner: "{{ master_host }}"
+            peer_node: "{{ backup_host }}"
+
+    # ------------------------------------------------------------------
+    # 6. Failover via abrupt keepalived freeze (SIGSTOP, no priority-0)
+    # ------------------------------------------------------------------
+    - name: Test failover when keepalived hangs (SIGSTOP) on MASTER
+      tags: [keepalived_freeze]
+      when: inventory_hostname == master_host
+      block:
+        - name: Freeze all keepalived processes on MASTER
+          ansible.builtin.command: systemctl kill --kill-who=all -s SIGSTOP keepalived
+          delegate_to: "{{ master_host }}"
+          changed_when: true
+
+        - name: Assert VIP fails over to BACKUP via VRRP timeout
+          ansible.builtin.include_tasks: tasks/assert_vip.yaml
+          vars:
+            stage: "keepalived frozen (SIGSTOP) on MASTER"
+            expected_owner: "{{ backup_host }}"
+            peer_node: "{{ master_host }}"
+      always:
+        - name: Resume all keepalived processes on MASTER
+          ansible.builtin.command: systemctl kill --kill-who=all -s SIGCONT keepalived
+          delegate_to: "{{ master_host }}"
+          changed_when: true
+
+        - name: Assert MASTER reclaims VIP after keepalived resume
+          ansible.builtin.include_tasks: tasks/assert_vip.yaml
+          vars:
+            stage: "keepalived resumed (SIGCONT) on MASTER"
+            expected_owner: "{{ master_host }}"
+            peer_node: "{{ backup_host }}"
+
+    # ------------------------------------------------------------------
+    # 7. Failover via full MASTER VM reboot (cold-boot recovery)
+    # ------------------------------------------------------------------
+    - name: Test failover and boot recovery on MASTER VM reboot
+      tags: [reboot]
+      when: inventory_hostname == master_host
+      block:
+        - name: Schedule non-blocking reboot on MASTER
+          ansible.builtin.command: systemd-run --on-active=1s systemctl reboot
+          delegate_to: "{{ master_host }}"
+          changed_when: true
+
+        - name: Wait briefly for MASTER to begin rebooting
+          ansible.builtin.pause:
+            seconds: 3
+
+        - name: Assert VIP fails over to BACKUP during MASTER reboot
+          ansible.builtin.include_tasks: tasks/assert_vip.yaml
+          vars:
+            stage: "MASTER rebooting"
+            expected_owner: "{{ backup_host }}"
+            peer_node: "{{ master_host }}"
+            peer_reachable: false
+
+        - name: Wait for MASTER to finish rebooting
+          ansible.builtin.wait_for_connection:
+            delay: 5
+            timeout: 180
+          delegate_to: "{{ master_host }}"
+
+        - name: Verify NFS mount survived reboot on MASTER
+          ansible.builtin.command: "findmnt -n -o FSTYPE {{ nfs_mount_point }}"
+          delegate_to: "{{ master_host }}"
+          register: post_reboot_nfs
+          changed_when: false
+          until: post_reboot_nfs.rc == 0 and (post_reboot_nfs.stdout | trim) is match('^nfs')
+          retries: 10
+          delay: 2
+
+        - name: Assert MASTER reclaims VIP after full reboot
+          ansible.builtin.include_tasks: tasks/assert_vip.yaml
+          vars:
+            stage: "MASTER recovered after reboot"
+            expected_owner: "{{ master_host }}"
+            peer_node: "{{ backup_host }}"
+            vip_wait_retries: 40
+
+    - name: Report test suite completion
+      ansible.builtin.debug:
+        msg: "All Apache HA checks passed (VIP {{ vip_address }}, MASTER {{ master_host }}, BACKUP {{ backup_host }})."
+      run_once: true

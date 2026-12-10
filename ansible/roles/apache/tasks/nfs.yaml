@@ -16,9 +16,21 @@
     src: "{{ nfs_server }}:{{ nfs_export }}"
     path: "{{ nfs_mount_point }}"
     fstype: nfs
-    opts: nfsvers=3,_netdev,nofail
+    opts: nfsvers=3,_netdev,nofail,x-systemd.mount-timeout=30s,x-systemd.requires=network-online.target,x-systemd.after=network-online.target
     state: present
   register: nfs_fstab
+
+- name: Configure ifupdown-wait-online
+  ansible.builtin.template:
+    src: ping-nfs.j2
+    dest: /etc/default/networking
+    mode: "0644"
+
+- name: Enable and start ifupdown-wait-online
+  ansible.builtin.service:
+    name: ifupdown-wait-online
+    state: started
+    enabled: true
 
 - name: Reload systemd and unmount stale NFS share if fstab changed
   when: nfs_fstab.changed
@@ -37,7 +49,7 @@
     src: "{{ nfs_server }}:{{ nfs_export }}"
     path: "{{ nfs_mount_point }}"
     fstype: nfs
-    opts: nfsvers=3,_netdev,nofail
+    opts: nfsvers=3,_netdev,nofail,x-systemd.mount-timeout=30s,x-systemd.requires=network-online.target,x-systemd.after=network-online.target
     state: mounted
 
 - name: Ensure Apache docroot directory exists on NFS share

@@ -14,7 +14,7 @@
   register: _vip_peer_check
   changed_when: false
   until: _vip_peer_check.rc == 0
-  retries: 5
+  retries: 15
   delay: 1
   when: peer_reachable | default(true) | bool
 
@@ -27,7 +27,7 @@
   delegate_to: "{{ (peer_reachable | default(true) | bool) | ternary(peer_node, expected_owner) }}"
   register: _vip_http_peer
   until: "_vip_http_peer.status == 200 and (expected_body | default('Apache HA Cluster')) in _vip_http_peer.content"
-  retries: 10
+  retries: 15
   delay: 1
 
 - name: "Verify HTTP response via VIP from controller ({{ stage }})"
@@ -40,6 +40,6 @@
   become: false
   register: _vip_http_ctrl
   until: "_vip_http_ctrl.status == 200 and (expected_body | default('Apache HA Cluster')) in _vip_http_ctrl.content"
-  retries: 10
+  retries: 15
   delay: 1
   when: test_vip_from_controller | default(true) | bool

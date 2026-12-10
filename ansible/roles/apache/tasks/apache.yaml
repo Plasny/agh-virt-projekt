@@ -7,6 +7,12 @@
       - curl
     state: present
 
+- name: Configure static IPs
+  ansible.builtin.template:
+    src: network-interfaces.j2
+    dest: /etc/network/interfaces
+    mode: "0644"
+
 - name: Allow binding to non-local VIP
   ansible.builtin.template:
     src: 99-vip-nonlocal-bind.conf.j2
@@ -38,6 +44,25 @@
   ansible.builtin.command: a2ensite 000-default
   args:
     creates: /etc/apache2/sites-enabled/000-default.conf
+  notify: Restart apache2
+
+- name: Add server marker to Apache
+  ansible.builtin.template:
+    src: server-marker.j2
+    dest: /etc/apache2/conf-available/server-id.conf
+    mode: "0644"
+  notify: Restart apache2
+
+- name: Enable Apache headers module
+  ansible.builtin.command: a2enmod headers
+  args:
+    creates: /etc/apache2/mods-enabled/headers.load
+  notify: Restart apache2
+
+- name: Enable Apache server marker configuration
+  ansible.builtin.command: a2enconf server-id
+  args:
+    creates: /etc/apache2/conf-enabled/server-id.conf
   notify: Restart apache2
 
 - name: Validate Apache configuration

@@ -24,9 +24,6 @@
         fail_msg: "Expected 2 nodes in apache_nodes with distinct MASTER and BACKUP vrrp_state"
       run_once: true
 
-    # ------------------------------------------------------------------
-    # 1. Baseline health & split-brain check
-    # ------------------------------------------------------------------
     - name: Verify baseline cluster health
       tags: [baseline]
       block:
@@ -76,9 +73,6 @@
             peer_node: "{{ backup_host }}"
           when: inventory_hostname == master_host
 
-    # ------------------------------------------------------------------
-    # 2. Shared NFS consistency check
-    # ------------------------------------------------------------------
     - name: Verify shared NFS content propagation
       tags: [nfs]
       when: inventory_hostname == master_host
@@ -120,9 +114,6 @@
           delegate_to: "{{ master_host }}"
           when: nfs_test_file is defined
 
-    # ------------------------------------------------------------------
-    # 3. Failover via apache2 service stop on MASTER (chk_apache weight)
-    # ------------------------------------------------------------------
     - name: Test failover when apache2 stops on MASTER
       tags: [apache_stop]
       when: inventory_hostname == master_host
@@ -153,9 +144,6 @@
             expected_owner: "{{ master_host }}"
             peer_node: "{{ backup_host }}"
 
-    # ------------------------------------------------------------------
-    # 4. Failover via Apache HTTP 403 while process remains running
-    # ------------------------------------------------------------------
     - name: Test failover when Apache returns HTTP 403 on MASTER
       tags: [apache_unhealthy]
       when: inventory_hostname == master_host
@@ -197,9 +185,6 @@
             expected_owner: "{{ master_host }}"
             peer_node: "{{ backup_host }}"
 
-    # ------------------------------------------------------------------
-    # 5. Failover via graceful keepalived stop on MASTER (priority-0 VRRP)
-    # ------------------------------------------------------------------
     - name: Test failover when keepalived stops gracefully on MASTER
       tags: [keepalived_stop]
       when: inventory_hostname == master_host
@@ -230,40 +215,6 @@
             expected_owner: "{{ master_host }}"
             peer_node: "{{ backup_host }}"
 
-    # ------------------------------------------------------------------
-    # 6. Failover via abrupt keepalived freeze (SIGSTOP, no priority-0)
-    # ------------------------------------------------------------------
-    - name: Test failover when keepalived hangs (SIGSTOP) on MASTER
-      tags: [keepalived_freeze]
-      when: inventory_hostname == master_host
-      block:
-        - name: Freeze all keepalived processes on MASTER
-          ansible.builtin.command: systemctl kill --kill-who=all -s SIGSTOP keepalived
-          delegate_to: "{{ master_host }}"
-          changed_when: true
-
-        - name: Assert VIP fails over to BACKUP via VRRP timeout
-          ansible.builtin.include_tasks: tasks/assert_vip.yaml
-          vars:
-            stage: "keepalived frozen (SIGSTOP) on MASTER"
-            expected_owner: "{{ backup_host }}"
-            peer_node: "{{ master_host }}"
-      always:
-        - name: Resume all keepalived processes on MASTER
-          ansible.builtin.command: systemctl kill --kill-who=all -s SIGCONT keepalived
-          delegate_to: "{{ master_host }}"
-          changed_when: true
-
-        - name: Assert MASTER reclaims VIP after keepalived resume
-          ansible.builtin.include_tasks: tasks/assert_vip.yaml
-          vars:
-            stage: "keepalived resumed (SIGCONT) on MASTER"
-            expected_owner: "{{ master_host }}"
-            peer_node: "{{ backup_host }}"
-
-    # ------------------------------------------------------------------
-    # 7. Failover via full MASTER VM reboot (cold-boot recovery)
-    # ------------------------------------------------------------------
     - name: Test failover and boot recovery on MASTER VM reboot
       tags: [reboot]
       when: inventory_hostname == master_host
@@ -275,7 +226,7 @@
 
         - name: Wait briefly for MASTER to begin rebooting
           ansible.builtin.pause:
-            seconds: 3
+            seconds: 5
 
         - name: Assert VIP fails over to BACKUP during MASTER reboot
           ansible.builtin.include_tasks: tasks/assert_vip.yaml

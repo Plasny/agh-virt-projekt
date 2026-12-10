@@ -1,0 +1,9 @@
+source /etc/network/interfaces.d/*
+
+auto lo
+iface lo inet loopback
+
+allow-hotplug ens192
+iface ens192 inet dhcp
+    up ip addr add {{ ansible_host }}/24 dev ens192
+    down ip addr del {{ ansible_host }}/24 dev ens192

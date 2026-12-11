@@ -20,3 +20,6 @@ devenv.local.yaml
 ansible/id_ed25519
 ansible/id_ed25519.pub
 ansible/inventory.ini
+
+# obsidian
+.obsidian

@@ -1,18 +1,4 @@
 ---
-- name: Install Apache, Keepalived, and curl
-  ansible.builtin.apt:
-    name:
-      - apache2
-      - keepalived
-      - curl
-    state: present
-
-- name: Configure static IPs
-  ansible.builtin.template:
-    src: network-interfaces.j2
-    dest: /etc/network/interfaces
-    mode: "0644"
-
 - name: Allow binding to non-local VIP
   ansible.builtin.template:
     src: 99-vip-nonlocal-bind.conf.j2

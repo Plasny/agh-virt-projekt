@@ -1,0 +1,26 @@
+---
+- name: Install Apache, Keepalived, and curl
+  ansible.builtin.apt:
+    name:
+      - apache2
+      - keepalived
+      - curl
+    state: present
+
+- name: Install NFS client
+  ansible.builtin.apt:
+    name: nfs-common
+    state: present
+    update_cache: true
+
+- name: Configure static IPs
+  ansible.builtin.template:
+    src: network-interfaces.j2
+    dest: /etc/network/interfaces
+    mode: "0644"
+
+- name: Set a hostname
+  ansible.builtin.hostname:
+    name: "{{ inventory_hostname }}"
+  tags:
+    - test_hostname

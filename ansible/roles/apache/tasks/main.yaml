@@ -1,4 +1,7 @@
 ---
+- name: General Configuration
+  ansible.builtin.import_tasks: general.yaml
+
 - name: Mount NFS share
   ansible.builtin.import_tasks: nfs.yaml
 

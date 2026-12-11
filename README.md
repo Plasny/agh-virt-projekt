@@ -1,26 +1,49 @@
-# vSphere Debian Apache HA (OpenTofu + Ansible)
+# vSphere Debian Apache HA with OpenTofu and Ansible
 
-Enter the `devenv` shell (`devenv shell` or `direnv allow`):
+##### Steps to reproduce
 
-1. **Download official Debian `mini.iso` and build the preseeded ISO**:
-   ```bash
-   download-iso
-   preseed-iso
-   ```
-   This generates `ansible/id_ed25519` (if not already present) and builds `debian-mini-preseed-cnx8.iso` (`xorriso`).
-2. **Upload `debian-mini-preseed-cnx8.iso`** externally to the `D7` NFS share inside the `iso/` folder.
-3. **Edit [terraform/terraform.tfvars](./terraform/terraform.tfvars)** with your vCenter, `iso_name`, VIP, and NFS details, then apply:
+1. Download official Debian mini ISO and build the preseeded ISO. Use devenv scripts `download-iso` and `preseed-iso`. This generates SSH keys used by Ansible `ansible/id_ed25519` and creates `debian-mini-preseed-cnx8.iso`
+
+
+2. Upload `debian-mini-preseed-cnx8.iso` to VMware datastore inside the `iso/` folder.
+
+
+3. Edit `./terraform/terraform.tfvars` to supply OpenTofu with values for variables.
+    Required variables:
+    - `datacenter`
+    - `iso_datastore`
+    - `vm_datastore`
+    - `network`
+    - `iso_name`
+    - `vip`
+    - `nfs_server`
+    - `nfs_export`
+    - `vsphere_user`
+    - `vsphere_password`
+    - `vsphere_server`
+
+
+4. Use open OpenTofu to create the infrastructure using vSphere:
+
    ```bash
    tofu -chdir=terraform init
    tofu -chdir=terraform apply
    ```
-   This provisions 2 Debian VMs (`debian11_64Guest`) booting from `iso/<iso_name>` on `iso_datastore` (`D7`) with VM disks on `vm_datastore`, and writes `ansible/inventory.ini`.
-4. **Run Ansible** ([ansible/site.yaml](./ansible/site.yaml)) to mount NFS (`/mnt/nfs`), upload [static/index.html](./static/index.html) into `/mnt/nfs/<nfs_subdir>`, and configure Keepalived (single VIP) and `apache2`:
+   This provisions 2 Debian VMs booting from `iso/<iso_name>` on `iso_datastore` with VM disks on `vm_datastore`. It also creates `ansible/inventory.ini` local file.
+
+
+5. Run Ansible `./ansible/site.yaml` 
+    - to mount NFS `/mnt/nfs`
+    - upload `./static/index.html` into `/mnt/nfs/<nfs_subdir>`
+    - configure `Keepalived` and `apache2`:
+
    ```bash
    ansible-playbook -i ansible/inventory.ini ansible/site.yaml
    ```
-5. **Test the HA cluster** ([ansible/test.yaml](./ansible/test.yaml)) across baseline health, shared NFS, `apache2` stop/HTTP 403 health-check failover, `keepalived` stop/freeze failover, and VM reboot recovery:
+
+
+6. Optionally Test the HA setup using `./ansible/test.yaml`. It provides a baseline healthcheck for NFS and `apache2`. It also performs failover tests to verify if `Keepalived` provides HA.
+
    ```bash
    ansible-playbook -i ansible/inventory.ini ansible/test.yaml
    ```
-   (Skip the reboot test with `--skip-tags reboot`, or disable controller-side VIP checks with `-e test_vip_from_controller=false`.)
